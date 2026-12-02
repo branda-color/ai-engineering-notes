@@ -22,7 +22,8 @@
 | 2026-12-02 | Phase 12 | Lesson 01 & 06: ViT Patch Tokens & Any-Res | ✅ 完成 | `phase12/01_vit_patch_tokens.py` | Patchify（等價無重疊 Conv2D）、2D Pos Embed、Any-Res Tiling + Pixel Shuffle 2×2 Token 壓縮 |
 | 2026-12-02 | Phase 12 | Lesson 02: CLIP Contrastive Pretraining | ✅ 完成 | `phase12/02_clip_contrastive.py` | 雙塔編碼器、對稱 InfoNCE Loss（Temperature 放大鏡）、Zero-Shot 分類與以文搜圖 |
 | 2026-12-02 | Phase 12 | Lesson 03 & 05: VLM 橋接架構（LLaVA vs Q-Former） | ✅ 完成 | `phase12/03_vlm_bridge.py` | MLP Projector 全量翻譯（保細節）vs Q-Former Cross-Attention 固定 32 Token 壓縮（省成本） |
-| 待續 | Phase 12 | Lesson 23: ColPali Vision-Native RAG | 🚧 待開始 | - | 跳過脆裂 OCR，整頁 Patch Multi-Vector + MaxSim (Late Interaction) |
+| 2026-12-02 | Phase 12 | Lesson 23: ColPali Vision-Native RAG | ✅ 完成 | `phase12/04_colpali_vision_rag.py` | 零 OCR 整頁 Multi-Vector + MaxSim 逐詞配對（避免角落重點被整頁平均稀釋） |
+| 待續 | Phase 13 | Tools & Protocols (MCP) | 🚧 待開始 | - | Function Calling、MCP Server/Client 與工具協議（Phase 12 已完賽） |
 
 ---
 
@@ -107,3 +108,10 @@
 - **橋接層目的**：將 ViT 吐出的視覺特徵翻譯並對齊到 LLM 的向量空間，使其能與文字 Prompt 拼接成同一條序列送入 LLM 推理。
 - **LLaVA（MLP Projector）**：2 層 MLP 全量投影所有 Patch Token（不壓縮數量），細節保留最完整（OCR / 文件理解最強），但高解析度時 LLM Attention 成本隨視覺 Token 數平方暴增。
 - **BLIP-2 / Q-Former（Cross-Attention Bottleneck）**：用固定數量（如 32 個）可學習 Query 對全體視覺 Patch 做 Cross-Attention 萃取摘要，無論原圖多高解析永遠只輸出固定 Token 數，大幅節省推論算力與 VRAM，代價是資訊瓶頸較窄、容易漏看小字。
+
+### 2026-12-02 — Phase 12: ColPali Vision-Native RAG 與實務選型
+- **ColPali 定位**：是專門幫「PDF 圖片版 RAG」做檢索（Retrieval）的視覺 Embedding 模型，取代傳統 OCR 抽字＋文字 Embedding 管線，撈出 Top-K 頁原圖後再交給 VLM 看圖回答。
+- **MaxSim（Late Interaction）**：不將整頁壓成單一向量，而是保留整頁所有 Patch 向量；搜尋時對每個 Query Token 分別取全頁最高分再加總，實測成功防止「角落關鍵數字被 62 格背景雜訊稀釋」的翻車問題。
+- **企業實務選型對照**：
+  - **VLM 轉 Markdown + 文字 RAG（主流務實派）**：適合合約、SOP、一般財報表格，可沿用現有文字向量庫 + BM25 + Reranker，但須注意防 VLM 漏行、整張表不拆斷、以及在 Metadata 保留原圖路徑供含圖表頁面檢索後直接看圖。
+  - **ColPali Vision-Native RAG**：適合大量掃描件、工程圖紙、高密度圖表簡報；代價是儲存膨脹（需搭配 Binary Quantization 與支援 Multi-Vector 的向量庫如 Qdrant）。
