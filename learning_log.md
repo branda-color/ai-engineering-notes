@@ -21,7 +21,8 @@
 | 2026-11-30 | Phase 11 | Lesson 11 & 15: Caching & Cost Optimization | ✅ 完成 | `phase11/05_tpm_rate_limiter.py` | Prompt/Prefix Caching 排版鐵律、Semantic Cache 投報率取捨、TPM 預扣與多退少補 |
 | 2026-12-02 | Phase 12 | Lesson 01 & 06: ViT Patch Tokens & Any-Res | ✅ 完成 | `phase12/01_vit_patch_tokens.py` | Patchify（等價無重疊 Conv2D）、2D Pos Embed、Any-Res Tiling + Pixel Shuffle 2×2 Token 壓縮 |
 | 2026-12-02 | Phase 12 | Lesson 02: CLIP Contrastive Pretraining | ✅ 完成 | `phase12/02_clip_contrastive.py` | 雙塔編碼器、對稱 InfoNCE Loss（Temperature 放大鏡）、Zero-Shot 分類與以文搜圖 |
-| 待續 | Phase 12 | Lesson 03 & 05: VLM 橋接架構（LLaVA vs Q-Former） | 🚧 待開始 | - | MLP Projector 直接拼接 vs Query 壓縮橋接 |
+| 2026-12-02 | Phase 12 | Lesson 03 & 05: VLM 橋接架構（LLaVA vs Q-Former） | ✅ 完成 | `phase12/03_vlm_bridge.py` | MLP Projector 全量翻譯（保細節）vs Q-Former Cross-Attention 固定 32 Token 壓縮（省成本） |
+| 待續 | Phase 12 | Lesson 23: ColPali Vision-Native RAG | 🚧 待開始 | - | 跳過脆裂 OCR，整頁 Patch Multi-Vector + MaxSim (Late Interaction) |
 
 ---
 
@@ -101,3 +102,8 @@
 - **雙塔架構（Dual-Encoder）**：Image Encoder 與 Text Encoder 各自獨立編碼並做 L2 Normalize，將圖文壓入同一向量空間，內積直接等價於 Cosine Similarity。
 - **對稱 InfoNCE Loss**：對 Batch 內 $N \times N$ 配對矩陣除以 Temperature（放大差異），同時計算「以圖找文」與「以文找圖」的 Cross-Entropy 取平均，拉近對角線正樣本、推開非對角線負樣本。
 - **工程應用**：學成後無須微調即可用文字描述做 **Zero-Shot 分類**，也能與 Phase 11 向量檢索無縫接軌實現**以文搜圖**；但因為整張圖被壓成單一 1D 向量，對細微文字與局部空間推理能力有限（這正是下一課 VLM Projector 要解決的問題）。
+
+### 2026-12-02 — Phase 12: VLM 橋接架構（LLaVA vs. Q-Former）
+- **橋接層目的**：將 ViT 吐出的視覺特徵翻譯並對齊到 LLM 的向量空間，使其能與文字 Prompt 拼接成同一條序列送入 LLM 推理。
+- **LLaVA（MLP Projector）**：2 層 MLP 全量投影所有 Patch Token（不壓縮數量），細節保留最完整（OCR / 文件理解最強），但高解析度時 LLM Attention 成本隨視覺 Token 數平方暴增。
+- **BLIP-2 / Q-Former（Cross-Attention Bottleneck）**：用固定數量（如 32 個）可學習 Query 對全體視覺 Patch 做 Cross-Attention 萃取摘要，無論原圖多高解析永遠只輸出固定 Token 數，大幅節省推論算力與 VRAM，代價是資訊瓶頸較窄、容易漏看小字。

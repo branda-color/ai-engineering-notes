@@ -22,6 +22,36 @@ def llava_mlp_projector(
     return hidden @ W2 + b2  # (N_vis, d_llm)
 
 
+def softmax(x: np.ndarray) -> np.ndarray:
+    shifted = x - np.max(x, axis=-1, keepdims=True)
+    exp_x = np.exp(shifted)
+    return exp_x / np.sum(exp_x, axis=-1, keepdims=True)
+
+
+def qformer_cross_attention(
+    learnable_queries: np.ndarray,
+    vision_tokens: np.ndarray,
+    W_q: np.ndarray,
+    W_k: np.ndarray,
+    W_v: np.ndarray,
+    W_out: np.ndarray,
+) -> np.ndarray:
+    """
+    BLIP-2 / Q-Former 路線（秘書摘要機）：
+    - Query 來自固定數量的可學習便條紙（例如 32 個），shape: (num_queries, d_q)
+    - Key 與 Value 來自 ViT 吐出的全部視覺 Patch，shape: (N_vis, d_vision)
+    無論圖片原本切出多少個 Patch，Cross-Attention 永遠只輸出固定 num_queries 個摘要 Token。
+    """
+    Q = learnable_queries @ W_q  # (32, d_k)
+    K = vision_tokens @ W_k      # (N_vis, d_k)
+    V = vision_tokens @ W_v      # (N_vis, d_k)
+
+    d_k = Q.shape[-1]
+    attn_weights = softmax((Q @ K.T) / np.sqrt(d_k))  # (32, N_vis)
+    summary = attn_weights @ V                        # (32, d_k)
+    return summary @ W_out                            # (32, d_llm)
+
+
 def assemble_multimodal_prompt(
     projected_vision: np.ndarray,
     text_prompt_tokens: np.ndarray,
@@ -36,10 +66,9 @@ def assemble_multimodal_prompt(
 
 if __name__ == "__main__":
     np.random.seed(42)
-    n_patches, d_vision = 196, 128   # ViT 吐出的 196 個 Patch (14x14)
-    n_text, d_llm = 12, 256          # 使用者文字問題「這張發票金額多少？」(12 tokens)
+    d_vision, d_llm, d_k = 128, 256, 64
+    n_text, num_queries = 12, 32
 
-    vision_tokens = np.random.randn(n_patches, d_vision)
     text_tokens = np.random.randn(n_text, d_llm)
 
     # LLaVA 2-layer MLP Projector 權重
@@ -48,9 +77,19 @@ if __name__ == "__main__":
     W2 = np.random.randn(d_llm, d_llm) * 0.02
     b2 = np.zeros(d_llm)
 
-    llava_vis = llava_mlp_projector(vision_tokens, W1, b1, W2, b2)
-    llm_input = assemble_multimodal_prompt(llava_vis, text_tokens)
+    # Q-Former Cross-Attention 權重（固定 32 張便條紙）
+    queries = np.random.randn(num_queries, d_k) * 0.02
+    W_q = np.random.randn(d_k, d_k) * 0.02
+    W_k = np.random.randn(d_vision, d_k) * 0.02
+    W_v = np.random.randn(d_vision, d_k) * 0.02
+    W_out = np.random.randn(d_k, d_llm) * 0.02
 
-    print(f"ViT 原始輸出: {vision_tokens.shape}")
-    print(f"經 LLaVA MLP 翻譯後: {llava_vis.shape}")
-    print(f"拼接 {n_text} 個文字 Token 送進 LLM: {llm_input.shape} (總長度 {llm_input.shape[0]} tokens)")
+    for label, n_patches in [("標準解析度 (196 patches)", 196), ("高解析 Any-Res (1024 patches)", 1024)]:
+        vis = np.random.randn(n_patches, d_vision)
+
+        llava_in = assemble_multimodal_prompt(llava_mlp_projector(vis, W1, b1, W2, b2), text_tokens)
+        qformer_in = assemble_multimodal_prompt(qformer_cross_attention(queries, vis, W_q, W_k, W_v, W_out), text_tokens)
+
+        print(f"[{label}]")
+        print(f"  LLaVA   送進 LLM: {llava_in.shape} -> Attention 成本 O(N^2) = {llava_in.shape[0]**2:,}")
+        print(f"  Q-Former送進 LLM: {qformer_in.shape} -> Attention 成本 O(N^2) = {qformer_in.shape[0]**2:,}")
