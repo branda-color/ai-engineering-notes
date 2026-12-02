@@ -73,6 +73,74 @@ def vit_patch_embed(
     return np.concatenate([cls_token, patch_tokens], axis=0)
 
 
+def pixel_shuffle_merge(
+    patch_tokens: np.ndarray,
+    grid_h: int,
+    grid_w: int,
+    W_merge: np.ndarray,
+    scale: int = 2,
+) -> np.ndarray:
+    """
+    現代 VLM 常用的視覺 Token 壓縮（Pixel Shuffle / Token Merging）：
+    將相鄰 scale x scale 個空間 Patch 折疊進 Channel 維度，再線性投影回 d_model。
+    Token 數量直接降為 1 / (scale^2)，同時保留局部空間紋理（不直接做 AvgPool 糊掉）。
+    """
+    assert grid_h % scale == 0 and grid_w % scale == 0, "grid 長寬須能被 scale 整除"
+    d_model = patch_tokens.shape[1]
+
+    # 還原為 2D 空間網格 -> 折疊鄰近 scale x scale 格子 -> 壓回序列
+    grid = patch_tokens.reshape(grid_h, grid_w, d_model)
+    merged = grid.reshape(grid_h // scale, scale, grid_w // scale, scale, d_model)
+    merged = merged.transpose(0, 2, 1, 3, 4)  # (H/s, W/s, s, s, d_model)
+    merged = merged.reshape((grid_h // scale) * (grid_w // scale), d_model * scale * scale)
+    return merged @ W_merge  # (N / s^2, d_model)
+
+
+def any_resolution_tiling(
+    image: np.ndarray,
+    tile_size: int,
+    patch_size: int,
+    W_proj: np.ndarray,
+    cls_token: np.ndarray,
+    W_merge: np.ndarray,
+) -> dict[str, int | tuple[int, int]]:
+    """
+    模擬 Any-Resolution（動態切塊）：
+    1 張全域縮圖（Global Thumbnail） + N 張高解析局部子圖（Local Tiles），
+    並於送入 LLM 前透過 Pixel Shuffle (2x2) 壓縮 Token 預算。
+    """
+    H, W, C = image.shape
+    assert H % tile_size == 0 and W % tile_size == 0
+
+    tiles_h, tiles_w = H // tile_size, W // tile_size
+    num_tiles = tiles_h * tiles_w
+    grid = tile_size // patch_size  # 單張 tile 的 grid 邊長（例如 224/16 = 14）
+
+    # 模擬 Global Thumbnail（最簡單步長取樣代表縮圖）+ Local Tiles
+    thumbnail = image[::tiles_h, ::tiles_w, :][:tile_size, :tile_size, :]
+    all_views = [thumbnail] + [
+        image[r * tile_size : (r + 1) * tile_size, c * tile_size : (c + 1) * tile_size, :]
+        for r in range(tiles_h)
+        for c in range(tiles_w)
+    ]
+
+    raw_patch_tokens = 0
+    compressed_tokens = []
+    for view in all_views:
+        # 去掉 [CLS]，只對空間 Patch 做 2x2 壓縮
+        tokens = vit_patch_embed(view, patch_size, W_proj, cls_token)[1:]
+        raw_patch_tokens += tokens.shape[0]
+        compressed_tokens.append(pixel_shuffle_merge(tokens, grid, grid, W_merge, scale=2))
+
+    final_seq = np.concatenate(compressed_tokens, axis=0)
+    return {
+        "views": len(all_views),
+        "raw_tokens": raw_patch_tokens,
+        "compressed_shape": final_seq.shape,
+        "num_tiles": num_tiles,
+    }
+
+
 if __name__ == "__main__":
     np.random.seed(42)
     H, W, C = 224, 224, 3
@@ -83,8 +151,17 @@ if __name__ == "__main__":
     patch_dim = patch_size * patch_size * C  # 768
     W_proj = np.random.randn(patch_dim, d_model) * 0.02
     cls_token = np.random.randn(1, d_model) * 0.02
+    W_merge = np.random.randn(d_model * 4, d_model) * 0.02
 
     tokens = vit_patch_embed(image, patch_size, W_proj, cls_token)
-    print(f"輸入影像 shape: {image.shape} -> 總像素數: {H * W}")
-    print(f"Patch 維度 (P*P*C): {patch_dim} -> 投影至 d_model: {d_model}")
-    print(f"輸出 Token 序列 shape: {tokens.shape} (1 [CLS] + {(H // patch_size) * (W // patch_size)} patches)")
+    print(f"[單張標準圖] 輸入: {image.shape} -> 輸出序列: {tokens.shape} (1 [CLS] + 196 patches)")
+
+    # 測試 Any-Resolution + Pixel Shuffle（模擬 448 x 896 寬螢幕文件截圖）
+    wide_doc = np.random.randn(448, 896, 3)
+    naive_tokens = (448 // patch_size) * (896 // patch_size)
+    stats = any_resolution_tiling(wide_doc, tile_size=224, patch_size=16, W_proj=W_proj, cls_token=cls_token, W_merge=W_merge)
+
+    print(f"\n[寬螢幕文件 {wide_doc.shape}]")
+    print(f"1. 若不壓縮直接送進 LLM: {naive_tokens} tokens (Attention O(N^2) = {naive_tokens**2:,})")
+    print(f"2. Any-Res 切塊 (1 縮圖 + {stats['num_tiles']} 局部圖) 原始總數: {stats['raw_tokens']} tokens")
+    print(f"3. 經 2x2 Pixel Shuffle 壓縮後送入 LLM: {stats['compressed_shape']} (Attention 降至 {stats['compressed_shape'][0]**2:,})")

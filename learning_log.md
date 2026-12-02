@@ -19,7 +19,8 @@
 | 2026-11-30 | Phase 11 | Lesson 07: Advanced RAG | ✅ 完成 | `phase11/03_advanced_rag.py` | BM25（IDF 稀有度加權）、RRF 名次融合、Cross-Encoder Reranker 門檻、Parent-Child 去重還原 |
 | 2026-11-30 | Phase 11 | Lesson 10: Evaluation & Testing | ✅ 完成 | `phase11/04_rag_eval.py` | Recall@K / MRR、單題回歸門檻（防修 A 壞 B）、LLM-as-a-Judge 實務演進（Level 1–3） |
 | 2026-11-30 | Phase 11 | Lesson 11 & 15: Caching & Cost Optimization | ✅ 完成 | `phase11/05_tpm_rate_limiter.py` | Prompt/Prefix Caching 排版鐵律、Semantic Cache 投報率取捨、TPM 預扣與多退少補 |
-| 待續 | Phase 12 / 13 | 下一章節（Multimodal AI 或 Tools & Protocols） | 🚧 待開始 | - | Phase 11 已完賽，待確認跨入 Phase 12 或直衝 Phase 13/14 |
+| 2026-12-02 | Phase 12 | Lesson 01 & 06: ViT Patch Tokens & Any-Res | ✅ 完成 | `phase12/01_vit_patch_tokens.py` | Patchify（等價無重疊 Conv2D）、2D Pos Embed、Any-Res Tiling + Pixel Shuffle 2×2 Token 壓縮 |
+| 待續 | Phase 12 | Lesson 02: CLIP Contrastive Pretraining | 🚧 待開始 | - | 雙塔編碼器與對稱 InfoNCE Contrastive Loss |
 
 ---
 
@@ -90,7 +91,7 @@
 - **Semantic Caching 務實取捨**：自建於後端 Gateway 攔截重複問答，但記憶體成本高且有清快取難題；門檻須設極高（`> 0.95`）並對個人／即時資料 Bypass。僅建議用於高重複靜態 FAQ，並採 Admission Policy 擋掉一次性長尾。
 - **Model Routing & TPM Rate Limiting**：簡單請求走輕量模型、Retry 才升級；後端以 Token Bucket 實作 **TPM 限流**（進場預扣 `input + max_tokens` → 離場 `reconcile` 多退少補，多機環境改用 Redis Lua Script）。
 
-
-
-
-
+### 2026-12-02 — Phase 12: ViT Patch Tokens & Any-Resolution
+- **Patchify 本質**：將影像切為不重疊的 `P × P` 方塊展平後線性投影至 `d_model`，運算上等價於一層 `kernel_size=P, stride=P` 的 `Conv2D`，把原本 $O((HW)^2)$ 無法承受的像素級 Attention 壓縮為 `(H/P) × (W/P)` 的 Token 序列。
+- **2D 空間訊號**：切塊後失去 CNN 的局部平移與空間幾何感，必須額外注入 2D Positional Embedding（現代多模態常用 2D RoPE）。
+- **Any-Resolution 與 Token 壓縮**：高解析文件若直接硬縮會糊掉、硬吃則 Token 暴增。實務採 **Global Thumbnail + Local Tiles** 動態切塊保細節，進入 LLM 前再用 **Pixel Shuffle（`2×2` 鄰近 Patch 折疊進 Channel 再投影）**，在不像 AvgPool 直接糊掉紋理的前提下，把序列長度砍為 $1/4$、Attention 算力降為 $1/16$。
