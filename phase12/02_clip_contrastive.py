@@ -39,6 +39,42 @@ def clip_contrastive_loss(
     return 0.5 * (loss_i2t + loss_t2i), logits * temperature  # 回傳未縮放的 Cosine 矩陣方便觀察
 
 
+def zero_shot_classify(
+    image_emb: np.ndarray,
+    label_text_embs: np.ndarray,
+    labels: list[str],
+    temperature: float = 0.07,
+) -> list[tuple[str, float]]:
+    """
+    Zero-Shot 分類：不微調模型，直接把候選標籤文字轉成向量，
+    看圖片向量離哪個標籤描述最近，再透過 Softmax 轉成機率分布。
+    """
+    img_norm = l2_normalize(image_emb)          # (1, D)
+    txt_norm = l2_normalize(label_text_embs)    # (C, D)
+    logits = (img_norm @ txt_norm.T)[0] / temperature
+    shifted = logits - np.max(logits)
+    probs = np.exp(shifted) / np.sum(np.exp(shifted))
+    ranked = sorted(zip(labels, probs.tolist()), key=lambda x: x[1], reverse=True)
+    return ranked
+
+
+def text_to_image_search(
+    query_emb: np.ndarray,
+    image_bank_embs: np.ndarray,
+    image_names: list[str],
+    top_k: int = 2,
+) -> list[tuple[str, float]]:
+    """
+    以文搜圖（跨模態檢索）：與 Phase 11 向量檢索相同，
+    只是 Query 是文字塔向量，文件庫是圖片塔向量。
+    """
+    q_norm = l2_normalize(query_emb)            # (1, D)
+    bank_norm = l2_normalize(image_bank_embs)   # (M, D)
+    scores = (bank_norm @ q_norm.T).squeeze(-1)
+    top_idx = np.argsort(scores)[::-1][:top_k]
+    return [(image_names[i], float(scores[i])) for i in top_idx]
+
+
 if __name__ == "__main__":
     np.random.seed(42)
     N, D = 4, 64
@@ -58,3 +94,20 @@ if __name__ == "__main__":
     print("Cosine 配對矩陣:\n", np.round(sim_unaligned, 2))
     print(f"\n[對齊後] InfoNCE Loss = {loss_aligned:.4f}")
     print("Cosine 配對矩陣:\n", np.round(sim_aligned, 2))
+
+    # 3. Zero-Shot 分類示範：假設第 1 軸代表「發票」語意方向
+    labels = ["a photo of a cat", "a photo of an invoice", "a photo of a mountain"]
+    label_embs = np.eye(3, D)
+    mystery_img = label_embs[1:2] + np.random.randn(1, D) * 0.08  # 帶一點雜訊的發票圖片向量
+    zs_result = zero_shot_classify(mystery_img, label_embs, labels)
+    print("\n[Zero-Shot 分類結果]")
+    for label, prob in zs_result:
+        print(f"  {label:<25} -> {prob * 100:.2f}%")
+
+    # 4. 以文搜圖示範：從圖庫找出最符合文字描述的圖片
+    image_names = ["cat.jpg", "invoice_2026.png", "mountain.jpg"]
+    query_text = label_embs[1:2] + np.random.randn(1, D) * 0.05  # 搜尋「發票」
+    search_hits = text_to_image_search(query_text, label_embs, image_names, top_k=2)
+    print("\n[以文搜圖 Top-2]")
+    for name, score in search_hits:
+        print(f"  {name:<20} (cosine={score:.4f})")
