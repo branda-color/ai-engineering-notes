@@ -14,7 +14,12 @@
 | 2026-11-25 | Phase 7 | Lesson 03: Multi-Head Attention | ✅ 完成 | `phase07/02_multi_head_attention.py` | `reshape` + `transpose` 切頭、多頭平行捕捉不同語意關聯 |
 | 2026-11-25 | Phase 7 | Lesson 04: Positional Encoding & RoPE | ✅ 完成 | `phase07/03_positional_encoding.py` | 排列不變性驗證、Sinusoidal vs RoPE 相對距離、與 Embedding 流程關係 |
 | 2026-11-25 | Phase 7 | Lesson 12: KV Cache | ✅ 完成 | `phase07/04_kv_cache.py` | Prefill vs Decode 瓶頸、增量快取實測 19.7x 加速、PagedAttention / Prefix Caching 概念 |
-| 待續 | Phase 11 | LLM Engineering (RAG & Eval) | 🚧 待開始 | - | 下一站主戰場（建議開新對話視窗銜接） |
+| 2026-11-26 | Phase 11 | Lesson 03: Structured Outputs | ✅ 完成 | `phase11/01_structured_outputs.py` | 語法合規 vs 語意正確、CoT 欄位順序、顯式退路與 Grounding、Bounded Retry & Fallback |
+| 2026-11-29 | Phase 11 | Lesson 04 & 06: Embeddings & Basic RAG | ✅ 完成 | `phase11/02_embeddings_rag.py` | Chunking + Overlap、L2 Normalize 內積、三層防線（底線/Reranker/拒答）、Chunk ID 引用驗證 |
+| 2026-11-30 | Phase 11 | Lesson 07: Advanced RAG | ✅ 完成 | `phase11/03_advanced_rag.py` | BM25（IDF 稀有度加權）、RRF 名次融合、Cross-Encoder Reranker 門檻、Parent-Child 去重還原 |
+| 2026-11-30 | Phase 11 | Lesson 10: Evaluation & Testing | ✅ 完成 | `phase11/04_rag_eval.py` | Recall@K / MRR、單題回歸門檻（防修 A 壞 B）、LLM-as-a-Judge 實務演進（Level 1–3） |
+| 2026-11-30 | Phase 11 | Lesson 11 & 15: Caching & Cost Optimization | ✅ 完成 | `phase11/05_tpm_rate_limiter.py` | Prompt/Prefix Caching 排版鐵律、Semantic Cache 投報率取捨、TPM 預扣與多退少補 |
+| 待續 | Phase 12 / 13 | 下一章節（Multimodal AI 或 Tools & Protocols） | 🚧 待開始 | - | Phase 11 已完賽，待確認跨入 Phase 12 或直衝 Phase 13/14 |
 
 ---
 
@@ -49,3 +54,43 @@
   - **Prefill**：一次算完輸入 Prompt 並填滿初始 KV Cache，決定 TTFT（首字延遲），吃算力。
   - **Decode**：逐字生成，每步都要讀取整份 KV Cache，決定吐字速度，吃爆 GPU VRAM 容量與記憶體頻寬。
 - **生產級記憶體管理**：vLLM 等引擎採用類似 OS 分頁與 Memory Pool 的 **PagedAttention** 管理 KV Block；開啟 **Prefix Caching** 時透過 Hash Table 與 LRU 淘汰策略，跨 Request 復用共用的 System Prompt 快取。
+
+### 2026-11-26 — Phase 11: Structured Outputs 工程實戰
+- **核心原則**：Constrained Decoding（FSM/CFG token masking）只保證**語法合規**，不保證**語意與業務邏輯正確**。驗證永遠由後端確定性程式（裁判）負責，而非交由 LLM 自我驗證。
+- **四個關鍵實踐**：
+  1. **顯式退路（Abstention）**：非絕對必有欄位允許 `null` 或 `"UNKNOWN"`，避免模型為滿足 `required` 而硬湊「合規幻覺」。
+  2. **Schema 內嵌 CoT**：利用 Autoregressive 由左到右生成特性，將 `reasoning` / `evidence_quote` 排在最前面，結論欄位放後面。
+  3. **兩段式驗證 + Bounded Retry**：用應用層 Validator 檢查跨欄位不變量（加總、日期先後、Grounding），失敗時把具體錯誤回饋給模型做有限次數重試（`max_retries=1~2`），超限則進 Fallback / Dead-letter。
+  4. **分層與成本控制**：區分 Transport Schema（給模型）與 Domain Model（給系統）；確定性錯誤由後端直接覆寫修正不重打 API，高難度錯誤才考慮 Escalation 升級模型重試。
+
+### 2026-11-29 — Phase 11: Embeddings & Basic RAG
+- **Embedding 本質與 L2 Normalize**：Bi-Encoder 將 Query 與文件獨立編碼（無 Cross-Attention，換取可預先索引與毫秒級搜尋）；向量做 L2 Normalize 壓成單位向量後，Cosine Similarity 直接等價於內積 `doc_matrix @ query_vec`。
+- **Chunking 與 Overlap 權衡**：避免整篇向量化導致語意稀釋；每個 Chunk 獨立被索引與召回，保留 10%–20% Overlap 可防止關鍵資訊在切分邊界被劈斷，代價是 Token 膨脹與 Top-K 排擠效應。務必保留 `chunk_id` / `doc_id` 等 Metadata。
+- **為什麼不能只靠單一固定 `threshold`**：Cosine Similarity 未經機率校準，分數會隨 Query 長度與模型版本漂移，且高維空間無關句仍有基礎相似度。實務採**三層濾網**：向量庫設極寬鬆底線 → Reranker（Cross-Encoder）精準打分設門檻 → LLM 語意拒答（Abstention）。
+- **Post-Generation 引用驗證**：`verify_citations` 在**收到 LLM 回覆後、回傳前端前**執行，比對模型輸出的 `cited_chunk_ids` 是否皆存在於本次檢索白名單，保留改寫流暢度同時擋下幽靈引用。
+
+### 2026-11-30 — Phase 11: Advanced RAG 檢索漏斗
+- **核心原則**：90% 的功夫在「呼叫生成式 LLM 之前」的純程式／輕量模型篩選漏斗，最後一刻才讓昂貴的 LLM 出場寫答案。
+- **四階段漏斗**：
+  1. **雙路海選（Hybrid Search）**：BM25 靠 `log(總文件數 / 含該詞文件數)` 的 IDF 稀有度抓精確關鍵字並壓低高頻廢字；向量搜尋抓同義詞泛化。
+  2. **RRF 名次融合**：因 BM25 與 Cosine 分數尺度不同，只看名次加總 `1 / (k + rank)`（`k=60`），兩路皆上榜者勝出。
+  3. **Cross-Encoder Reranker**：輕量 Transformer 判別模型（非生成式 LLM），把 `Query + Chunk` 拼一起算 `0~1` 校準相關度並設嚴格門檻。
+  4. **Parent-Child 兩層切塊**：Child（`100–200 tokens`）負責精準檢索，命中後透過 `parent_id` 換回 Parent（`500–1,000 tokens`）並做 `DISTINCT` 去重，控制總 Token 預算。
+
+### 2026-11-30 — Phase 11: RAG Evaluation 實戰
+- **兩層獨立評測**：拆開「檢索層（Recall@K / MRR）」與「生成層（RAG Triad：Faithfulness / Answer Relevance / Context Precision）」，失敗時才能精準定位問題。
+- **Per-Query Regression Gate**：發布門檻不能只看平均分提升，需逐題比對是否有關鍵題排名倒退（修 A 壞 B）。
+- **LLM-as-a-Judge 實務落地三階段**：
+  - **Level 1（上線必備）**：確定性欄位/引用驗證 + 20–30 題純數學 Retrieval Eval。
+  - **Level 2（日常維運）**：線上錯題本人工抽樣擴充 Golden Set。
+  - **Level 3（規模化）**：用現成框架跑 Claim 拆解 + 二元是非（`SUPPORTED` / `UNSUPPORTED`），採群體統計門檻與 Nightly Batch 批次檢驗，控管裁判自身的不確定性。
+
+### 2026-11-30 — Phase 11: Caching & Cost Optimization
+- **Prompt / Prefix Caching**：Provider 端的 KV Cache 前綴復用（與模型記憶無關）。依變動頻率排版：**靜態規範與 Tools 放最前，時間戳、User ID、RAG Context 與 Query 放最後**，避免 Cache Busting。
+- **Semantic Caching 務實取捨**：自建於後端 Gateway 攔截重複問答，但記憶體成本高且有清快取難題；門檻須設極高（`> 0.95`）並對個人／即時資料 Bypass。僅建議用於高重複靜態 FAQ，並採 Admission Policy 擋掉一次性長尾。
+- **Model Routing & TPM Rate Limiting**：簡單請求走輕量模型、Retry 才升級；後端以 Token Bucket 實作 **TPM 限流**（進場預扣 `input + max_tokens` → 離場 `reconcile` 多退少補，多機環境改用 Redis Lua Script）。
+
+
+
+
+
