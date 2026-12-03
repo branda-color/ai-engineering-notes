@@ -23,7 +23,8 @@
 | 2026-12-02 | Phase 12 | Lesson 02: CLIP Contrastive Pretraining | ✅ 完成 | `phase12/02_clip_contrastive.py` | 雙塔編碼器、對稱 InfoNCE Loss（Temperature 放大鏡）、Zero-Shot 分類與以文搜圖 |
 | 2026-12-02 | Phase 12 | Lesson 03 & 05: VLM 橋接架構（LLaVA vs Q-Former） | ✅ 完成 | `phase12/03_vlm_bridge.py` | MLP Projector 全量翻譯（保細節）vs Q-Former Cross-Attention 固定 32 Token 壓縮（省成本） |
 | 2026-12-02 | Phase 12 | Lesson 23: ColPali Vision-Native RAG | ✅ 完成 | `phase12/04_colpali_vision_rag.py` | 零 OCR 整頁 Multi-Vector + MaxSim 逐詞配對（避免角落重點被整頁平均稀釋） |
-| 待續 | Phase 13 | Tools & Protocols (MCP) | 🚧 待開始 | - | Function Calling、MCP Server/Client 與工具協議（Phase 12 已完賽） |
+| 2026-12-02 | Phase 13 | Lesson 01–12: Tool Interface、MCP 核心協議與 Roots 邊界 | 🚧 進行中 | `phase13/01_tool_interface.py`, `02_mcp_protocol.py`, `03_mcp_reliability.py` | Agentic Loop、JSON-RPC 2.0、Tools/Resources/Prompts、Roots 沙箱 |
+| 待續 | Phase 13 | Async Tasks、MCP 資安與 Gateway（後半） | 🚧 待開始 | - | Cancellation Race、Tool Poisoning / OAuth 2.1、Progressive Disclosure |
 
 ---
 
@@ -115,3 +116,17 @@
 - **企業實務選型對照**：
   - **VLM 轉 Markdown + 文字 RAG（主流務實派）**：適合合約、SOP、一般財報表格，可沿用現有文字向量庫 + BM25 + Reranker，但須注意防 VLM 漏行、整張表不拆斷、以及在 Metadata 保留原圖路徑供含圖表頁面檢索後直接看圖。
   - **ColPali Vision-Native RAG**：適合大量掃描件、工程圖紙、高密度圖表簡報；代價是儲存膨脹（需搭配 Binary Quantization 與支援 Multi-Vector 的向量庫如 Qdrant）。
+
+### 2026-12-02 — Phase 13: Tool Interface、MCP 核心協議與 Roots（前半）
+- **Tool Calling 與 Agentic Loop 本質**：
+  - LLM 無網路與執行權限，永遠不會主動呼叫後端程式；主控權（`for` / `while` 迴圈 + `max_turns`）在後端 Orchestrator 手上，依序執行 **Describe → Decide → Execute → Observe**。
+  - **後端 Tool Gateway 兩層錯誤防線**：Constrained Decoding 僅保證 JSON 語法合規，執行前仍須檢查白名單、必填欄位、多餘參數與型別；將「可自癒錯誤（`{"ok": False}`）」餵回模型修正，將「系統熔斷錯誤（`SystemFatalError`）」直接拋出中止。
+- **MCP（Model Context Protocol）與 JSON-RPC 2.0**：
+  - 將單機 `ToolRegistry` 抽離為標準外部協議（$M \times N \to M + N$），底層採用 Transport-Agnostic 的 JSON-RPC 2.0（`id` 配對流水號、固定保留字 `method`、業務名稱放 `params.name`）。
+  - **`stdio` vs. HTTP**：本機子進程透過 `stdin` / `stdout` 傳輸（免開 Port、隨主程式回收，Debug Log 嚴禁印到 `stdout` 須走 `stderr`）；遠端服務可無痛替換為 Streamable HTTP / SSE。
+  - **三大原語邊界**：
+    - `Tools`（Model-controlled）：有動作或副作用，由 LLM 在迴圈中主動決定呼叫。
+    - `Resources`（App-controlled）：唯讀背景資料（依 URI 定位，如圖書館參考資料），由 Client 在**呼叫 LLM 前**預先 `resources/read` 貼入 Prompt，省下多餘 Round-trip。
+    - `Prompts`（User-controlled）：斜線指令 `/command` 標準化提示詞模板。
+- **Roots 權限邊界**：Client 宣告允許存取的根目錄白名單，Server 執行檔案操作前須以 `Path.resolve()` 解開 `..` 與 Symlink，並用 `is_relative_to()` 驗證目錄階層（防止目錄穿越與前綴誤判）。
+
