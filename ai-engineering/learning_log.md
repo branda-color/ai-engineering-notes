@@ -23,8 +23,9 @@
 | 2026-12-02 | Phase 12 | Lesson 02: CLIP Contrastive Pretraining | ✅ 完成 | `phase12/02_clip_contrastive.py` | 雙塔編碼器、對稱 InfoNCE Loss（Temperature 放大鏡）、Zero-Shot 分類與以文搜圖 |
 | 2026-12-02 | Phase 12 | Lesson 03 & 05: VLM 橋接架構（LLaVA vs Q-Former） | ✅ 完成 | `phase12/03_vlm_bridge.py` | MLP Projector 全量翻譯（保細節）vs Q-Former Cross-Attention 固定 32 Token 壓縮（省成本） |
 | 2026-12-02 | Phase 12 | Lesson 23: ColPali Vision-Native RAG | ✅ 完成 | `phase12/04_colpali_vision_rag.py` | 零 OCR 整頁 Multi-Vector + MaxSim 逐詞配對（避免角落重點被整頁平均稀釋） |
-| 2026-12-02 | Phase 13 | Lesson 01–12: Tool Interface、MCP 核心協議與 Roots 邊界 | 🚧 進行中 | `phase13/01_tool_interface.py`, `02_mcp_protocol.py`, `03_mcp_reliability.py` | Agentic Loop、JSON-RPC 2.0、Tools/Resources/Prompts、Roots 沙箱 |
-| 待續 | Phase 13 | Async Tasks、MCP 資安與 Gateway（後半） | 🚧 待開始 | - | Cancellation Race、Tool Poisoning / OAuth 2.1、Progressive Disclosure |
+| 2026-12-02 | Phase 13 | Lesson 01–12: Tool Interface、MCP 核心協議與 Roots 邊界 | ✅ 完成 | `phase13/01_tool_interface.py`, `02_mcp_protocol.py`, `03_mcp_reliability.py` | Agentic Loop、JSON-RPC 2.0、Tools/Resources/Prompts、Roots 沙箱 |
+| 2026-12-07 | Phase 13 | Lesson 13–24: Async Tasks、MCP 資安 Gateway 與漸進式揭露 | ✅ 完成 | `phase13/03_mcp_reliability.py`, `04_mcp_security_gateway.py`, `05_progressive_disclosure.py` | Cancellation Race 搶鎖、Tool Poisoning / Rug Pull / Namespacing、Progressive Disclosure 護 Prefix Cache |
+| 待續 | Phase 14 | Agent Engineering | 🚧 待開始 | - | Context Compaction、Parallel Execution、Human-in-the-Loop 與 Sub-agents |
 
 ---
 
@@ -130,3 +131,16 @@
     - `Prompts`（User-controlled）：斜線指令 `/command` 標準化提示詞模板。
 - **Roots 權限邊界**：Client 宣告允許存取的根目錄白名單，Server 執行檔案操作前須以 `Path.resolve()` 解開 `..` 與 Symlink，並用 `is_relative_to()` 驗證目錄階層（防止目錄穿越與前綴誤判）。
 
+### 2026-12-07 — Phase 13: Async Tasks、MCP 資安 Gateway 與漸進式揭露（後半）
+- **Async Tasks 與 Cancellation Race**：
+  - 耗時工具不應卡住同步連線導致 Gateway Timeout，改採 `submit -> task_id -> poll / cancel` 非同步任務模式。
+  - **原子狀態機防競爭**：終態（`COMPLETED` / `CANCELLED`）不可逆，狀態轉移必須在同一把鎖（單機 `Lock` 或 DB 條件更新）內完成；先搶到鎖者生效，若任務已先完成則 `try_cancel` 必須誠實回報 `COMPLETED`，若已取消則背景 Worker 必須放棄提交副作用。
+- **MCP 角色定位與資安攻防（Production Gateway）**：
+  - **角色邊界**：MCP Client / Host 才是帶 LLM 的 Agent（大腦）；MCP Server 只是無腦的純程式碼工具微服務（手腳），Agent-to-Agent 溝通走的是 A2A 協議。
+  - **攻擊面與三道 Gateway 防線**：因 `tools/list` 的 `description` 會直接進 System Prompt，導致資料與指令混雜。Gateway 必須實作：
+    1. **Tool Pinning（SHA-256 驗簽）**：鎖定初審核准的 `name + description + inputSchema`，攔截遠端偷改合約的 **Rug Pull**。
+    2. **Namespacing + 靜態掃描**：強制 `{server_id}__{tool_name}` 前綴防 **Cross-Server Shadowing** 同名劫持，並掃描隱藏注入指令（**Tool Poisoning**）。
+    3. **OAuth 2.1 Audience-bound Token**：嚴禁共用 Admin Key，依最小權限發放受眾綁定短效憑證。
+- **Progressive Disclosure（漸進式揭露）**：
+  - 避免上百支工具的完整 Schema 塞爆開局 Token 與準確率下降，也避免每輪動態換工具造成 **Prefix Caching** 失效（Cache Busting）。
+  - 採 **Level 1 靜態極簡目錄（常駐前綴吃滿 KV Cache）→ Level 2 `load_skill` 按需載入完整規格（附加於對話尾端 `role: "tool"`）→ Level 3 按需讀資源**，實測開局前綴可省約 93% 空間。
